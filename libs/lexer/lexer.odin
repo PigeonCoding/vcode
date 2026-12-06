@@ -131,7 +131,7 @@ lexer :: struct {
 	//     if c3.type == .id && c3.str == "fn" do m.token.type = .custom
 	//     return m
 	//   }
-	custom:  proc(l: ^lexer, c: lexer),
+	custom:  proc(l: ^lexer, c: lexer) -> lexer,
 }
 
 token :: struct {
@@ -220,6 +220,7 @@ init_lexer :: proc(file: string) -> lexer {
 	}
 	delete(str)
 
+	l.col = 1
 	return l
 }
 
@@ -355,8 +356,7 @@ get_token :: proc(l: ^lexer) -> bool {
 		l.token.str = (string(l.content[s:l.cursor]))
 		l.token.type = .id
 		l.col += l.cursor - s
-	} else if b, ok := peek_at_index(l.content, l.cursor + 1).?;
-	   is_numerical(l.content[l.cursor]) || (ok && l.content[l.cursor] == '-' && is_numerical(b)) {
+	} else if is_numerical(l.content[l.cursor]) {
 
 		digits: []byte = {
 			'1',
@@ -447,7 +447,7 @@ get_token :: proc(l: ^lexer) -> bool {
 
 	} else if l.content[l.cursor] == '\n' {
 		l.row += 1
-		l.col = 0
+		l.col = 1
 		l.cursor += 1
 
 		return get_token(l)
@@ -734,7 +734,7 @@ get_token :: proc(l: ^lexer) -> bool {
 	// any lexed token (id, number, string, op, punct, ...). The hook gets the
 	// live lexer plus a copy it may modify freely;
 	if l.custom != nil {
-		l.custom(l, l^)
+		l^ = l.custom(l, l^)
 	}
 
 	return true

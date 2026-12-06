@@ -1,9 +1,10 @@
 
 main :: fn(): i64 {
-  return 69
+  a: i64 
+  a = -5 + 10
 }
 
-// main :: fn(int argc, char** argv) {
+// main :: fn() {
 // a = b + c - x + z
 // zz = 42
 // f = "hello"

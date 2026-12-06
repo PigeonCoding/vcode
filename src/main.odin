@@ -1,5 +1,6 @@
 package vcode
 
+import "core:time"
 import flag "../libs/flags"
 import lex "../libs/lexer"
 import qbe "../libs/qbe"
@@ -32,34 +33,32 @@ main :: proc() {
 		return
 	}
 
-	// init_aster()
-
 	l: lex.lexer
-	sb: strings.Builder
-	out: strings.Builder
 
 	for file in cont.remaining {
 		lexed: [dynamic]lex.token
 		l = lex.init_lexer(file)
 		l.custom = lexer_custom
 
-		for lex.get_token(&l) {
-			if !compile_to_qbe(&l, &sb) {
+		for next_token(&l) {
+			if !make_quads(&l) {
 				os.exit(1)
 			}
 		}
 
 		fmt.println("--------")
+		print_list(quads[:])
+		print_list(LUT[:])
 
-		fmt.println(string(sb.buf[:]))
-		if e := qbe.compile_to_builder(string(sb.buf[:]), &out); e != .None {
-			fmt.eprintln("error compiling qbe IL", e)
-			os.exit(1)
-		}
-		
-		fmt.println("--------")
-		
-		fmt.println(string(out.buf[:]))
+		// fmt.println(string(sb.buf[:]))
+		// if e := qbe.compile_to_builder(string(sb.buf[:]), &out); e != .None {
+		// 	fmt.eprintln("error compiling qbe IL", e)
+		// 	os.exit(1)
+		// }
+
+		// fmt.println("--------")
+
+		// fmt.println(string(out.buf[:]))
 
 	}
 

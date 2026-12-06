@@ -1,0 +1,576 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1">
+	<title>C-Compatible Type System — vcode guide</title>
+	<style>
+		:root {
+			color-scheme: dark;
+		}
+
+		body {
+			font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+			max-width: 62rem;
+			margin: 0 auto;
+			padding: 1.5rem 1.25rem 4rem;
+			line-height: 1.6;
+			color: #e0e0e0;
+			background: #121212;
+		}
+
+		h1 {
+			font-size: 1.9rem;
+			margin-bottom: 0.2rem;
+			color: #f0f0f0;
+		}
+
+		h2 {
+			font-size: 1.4rem;
+			margin-top: 2.5rem;
+			border-bottom: 1px solid #333;
+			padding-bottom: 0.3rem;
+			color: #f0f0f0;
+		}
+
+		h3 {
+			font-size: 1.1rem;
+			margin-top: 1.8rem;
+			color: #e8e8e8;
+		}
+
+		.subtitle {
+			color: #a0a0a0;
+			margin-top: 0;
+		}
+
+		nav.toc {
+			background: #1e1e1e;
+			border: 1px solid #333;
+			border-radius: 8px;
+			padding: 1rem 1.5rem;
+		}
+
+		nav.toc ol {
+			margin: 0.4rem 0;
+			padding-left: 1.4rem;
+		}
+
+		nav.toc li {
+			margin: 0.15rem 0;
+		}
+
+		a {
+			color: #6ab0f3;
+		}
+
+		a:visited {
+			color: #9b8cf0;
+		}
+
+		code {
+			font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+			background: #2a2a2a;
+			padding: 0.05em 0.3em;
+			border-radius: 4px;
+			font-size: 0.92em;
+			color: #f0c674;
+		}
+
+		pre {
+			background: #1a1a1a;
+			color: #e0e0e0;
+			padding: 1rem 1.2rem;
+			border-radius: 8px;
+			overflow-x: auto;
+			font-size: 0.88rem;
+			line-height: 1.5;
+			border: 1px solid #2e2e2e;
+		}
+
+		pre code {
+			background: none;
+			padding: 0;
+			color: inherit;
+		}
+
+		table {
+			border-collapse: collapse;
+			margin: 1rem 0;
+			width: 100%;
+			font-size: 0.93rem;
+		}
+
+		th,
+		td {
+			border: 1px solid #3a3a3a;
+			padding: 0.4rem 0.6rem;
+			text-align: left;
+			vertical-align: top;
+		}
+
+		th {
+			background: #252525;
+			color: #f0f0f0;
+		}
+
+		td code {
+			white-space: nowrap;
+		}
+
+		.note {
+			background: #1e1e1e;
+			border-left: 3px solid #6ab0f3;
+			padding: 0.8rem 1rem;
+			margin: 1rem 0;
+			border-radius: 0 6px 6px 0;
+		}
+
+		.warn {
+			background: #241a12;
+			border-left: 3px solid #d08b3e;
+			padding: 0.8rem 1rem;
+			margin: 1rem 0;
+			border-radius: 0 6px 6px 0;
+		}
+
+		.verdict {
+			font-size: 0.9rem;
+			color: #7ec87e;
+		}
+
+		footer {
+			margin-top: 3rem;
+			color: #888;
+			font-size: 0.9rem;
+			border-top: 1px solid #333;
+			padding-top: 1rem;
+		}
+
+		::-webkit-scrollbar {
+			width: 10px;
+			height: 10px;
+		}
+
+		::-webkit-scrollbar-track {
+			background: #1a1a1a;
+		}
+
+		::-webkit-scrollbar-thumb {
+			background: #3a3a3a;
+			border-radius: 5px;
+		}
+
+		::-webkit-scrollbar-thumb:hover {
+			background: #4a4a4a;
+		}
+	</style>
+</head>
+
+<body>
+
+	<h1>C-Compatible Type System</h1>
+	<p class="subtitle">How to give vcode a type system that can call C functions and be
+		called from C. This is a design guide for <code>src/compiler.odin</code>, grounded in
+		the QBE ABI behaviour vendored under <code>libs/qbe</code>.
+	</p>
+
+	<nav class="toc">
+		<strong>Contents</strong>
+		<ol>
+			<li><a href="#starting-point">Starting point in this repo</a></li>
+			<li><a href="#model">Represent types as interned IDs</a></li>
+			<li><a href="#layout">C layout rules</a></li>
+			<li><a href="#mapping">C-to-QBE type mapping</a></li>
+			<li><a href="#abi">ABI rules that bite</a></li>
+			<li><a href="#pipeline">Restructure the compiler around an AST</a></li>
+			<li><a href="#scope">How much C syntax to support</a></li>
+			<li><a href="#testing">Test the ABI, not just the syntax</a></li>
+		</ol>
+	</nav>
+
+	<h2 id="starting-point">1. Starting point in this repo</h2>
+
+	<p>Right now <code>src/compiler.odin</code> does not really have a type system:
+		<code>qbe_types</code> is a six-value enum, <code>parse_type</code> consumes exactly
+		one identifier, and <code>lexer_custom</code> flattens a whole signature into
+		<code>"&lt;ret&gt; &lt;name&gt;"</code>. So "C-compatible types" is mostly an
+		<strong>ABI contract</strong> plus a real type representation and symbol table.
+	</p>
+
+	<p>The type system and the ABI layer are separate concerns:</p>
+
+	<ul>
+		<li><strong>Type system:</strong> names, layout, pointers, structs, functions,
+			conversions, checking.</li>
+		<li><strong>ABI layer:</strong> how those types are represented in QBE IL and how
+			they cross an <code>extern</code>/<code>export</code> boundary. QBE already
+			implements the platform C ABI; the frontend must feed it correct types.</li>
+	</ul>
+
+	<h2 id="model">2. Represent types as interned IDs, not strings</h2>
+
+	<p>Use a tagged record held in a type table. Recursive types point at an ID instead of
+		at another record, which makes interning, equality, and cyclic structs easy.</p>
+
+	<pre><code>Type_Id :: distinct u32
+
+Type_Kind :: enum {
+    invalid, void, bool, int, float, ptr, array, record, fn, opaque,
+}
+
+Type :: struct {
+    kind:     Type_Kind,
+    size:     u32,
+    align:    u32,
+
+    // int
+    bits:     u16,
+    signed:   bool,
+
+    // ptr / array
+    elem:     Type_Id,
+    count:    u64,
+
+    // record/union
+    fields:   []Field,
+    is_union: bool,
+
+    // fn
+    params:   []Type_Id,
+    ret:      Type_Id,
+    variadic: bool,
+
+    c_name:   string, // "struct Foo", "unsigned long", etc.
+}
+
+Field :: struct {
+    name:   string,
+    ty:     Type_Id,
+    offset: u32,
+}</code></pre>
+
+	<p>Intern primitives and structural types in a table, so equality is just
+		<code>Type_Id</code> equality. Keep an <code>is_c_compatible</code> predicate for
+		anything crossing an <code>extern</code>/<code>export</code> boundary.
+	</p>
+
+	<h2 id="layout">3. C layout rules</h2>
+
+	<p>Compute layout yourself using C rules. You need this for <code>sizeof</code>,
+		<code>offsetof</code>, pointer arithmetic, and stack slots. QBE computes its own
+		layout from <code>type</code> declarations, so the two must agree.
+	</p>
+
+	<pre><code>align_up(n, a) = (n + a - 1) &amp; ~(a - 1)
+
+struct: offset = 0; align = max(field.align)
+        for each field: offset = align_up(offset, field.align)
+        size = align_up(offset, align)
+
+union:  size = max(field.size); align = max(field.align)
+
+array:  size = elem.size * count; align = elem.align</code></pre>
+
+	<p>Do not forget tail padding after the last field. QBE inserts natural padding when
+		it parses a <code>type</code> declaration, so an explicit-padding encoding is not
+		required for ordinary structs.
+	</p>
+
+	<h2 id="mapping">4. C-to-QBE type mapping</h2>
+
+	<p>Use one spelling per C type, or provide aliases so users can write familiar names:
+		<code>char</code>, <code>short</code>, <code>int</code>, <code>long</code>,
+		<code>long long</code>, <code>unsigned char</code>, <code>unsigned short</code>,
+		<code>unsigned int</code>, <code>unsigned long</code>,
+		<code>unsigned long long</code>, <code>size_t</code>, <code>ssize_t</code>,
+		<code>ptrdiff_t</code>, <code>intptr_t</code>, <code>uintptr_t</code>,
+		<code>bool</code>, <code>cstring</code>, <code>void</code>.
+	</p>
+
+	<table>
+		<thead>
+			<tr>
+				<th>C</th>
+				<th>vcode spelling</th>
+				<th>QBE</th>
+			</tr>
+		</thead>
+		<tbody>
+			<tr>
+				<td><code>void</code></td>
+				<td><code>void</code></td>
+				<td>no return type</td>
+			</tr>
+			<tr>
+				<td><code>_Bool</code> / <code>bool</code></td>
+				<td><code>bool</code></td>
+				<td><code>b</code> in aggregates, <code>ub</code> as param</td>
+			</tr>
+			<tr>
+				<td><code>signed char</code> / <code>char</code></td>
+				<td><code>i8</code></td>
+				<td><code>sb</code></td>
+			</tr>
+			<tr>
+				<td><code>unsigned char</code></td>
+				<td><code>u8</code></td>
+				<td><code>ub</code></td>
+			</tr>
+			<tr>
+				<td><code>short</code> / <code>unsigned short</code></td>
+				<td><code>i16</code> / <code>u16</code></td>
+				<td><code>sh</code> / <code>uh</code></td>
+			</tr>
+			<tr>
+				<td><code>int</code> / <code>unsigned</code></td>
+				<td><code>i32</code> / <code>u32</code></td>
+				<td><code>w</code></td>
+			</tr>
+			<tr>
+				<td><code>long</code>, <code>long long</code>, <code>size_t</code>, pointers</td>
+				<td><code>i64</code>/<code>u64</code> on LP64</td>
+				<td><code>l</code></td>
+			</tr>
+			<tr>
+				<td><code>float</code> / <code>double</code></td>
+				<td><code>f32</code> / <code>f64</code></td>
+				<td><code>s</code> / <code>d</code></td>
+			</tr>
+			<tr>
+				<td><code>T *</code></td>
+				<td><code>*T</code></td>
+				<td><code>l</code></td>
+			</tr>
+			<tr>
+				<td><code>T[N]</code></td>
+				<td><code>[N]T</code></td>
+				<td>only as record field: <code>w N</code></td>
+			</tr>
+			<tr>
+				<td><code>struct S</code> / <code>union S</code></td>
+				<td><code>record</code></td>
+				<td><code>:S</code></td>
+			</tr>
+			<tr>
+				<td><code>R (*)(A...)</code></td>
+				<td><code>fn(A...): R</code></td>
+				<td><code>l</code></td>
+			</tr>
+			<tr>
+				<td><code>...</code></td>
+				<td><code>...</code></td>
+				<td><code>...</code></td>
+			</tr>
+			<tr>
+				<td><code>long double</code></td>
+				<td>reject</td>
+				<td>QBE has no 80-bit type</td>
+			</tr>
+		</tbody>
+	</table>
+
+	<div class="warn">
+		<code>string</code> must <strong>not</strong> be C-compatible unless you define it
+		as a struct <code>{ *u8, u64 }</code>. For FFI it is simpler to keep
+		<code>cstring</code> as <code>*u8</code> / <code>l</code>.
+	</div>
+
+	<h2 id="abi">5. ABI rules that bite</h2>
+
+	<p>These are the ones that cause silent corruption rather than compile errors.</p>
+
+	<ul>
+		<li><strong>No name mangling</strong> for <code>extern</code> and exported
+			functions. Emit <code>export function</code> only when the symbol is meant to be
+			visible to C.</li>
+		<li><strong><code>main</code> must be
+			<code>fn(argc: i32, argv: **u8): i32</code></strong>, not <code>i64</code>.</li>
+		<li><strong>Sub-word values</strong>: load with
+			<code>loadsb/loadub/loadsh/loaduh</code>, store with
+			<code>storeb/storeh</code>, and extend before arithmetic.</li>
+		<li><strong>Integer promotions</strong> inside expressions: <code>i8</code>,
+			<code>i16</code>, and <code>bool</code> become <code>i32</code> before
+			arithmetic. Variadic arguments also need default promotions.</li>
+		<li><strong>Variadic calls</strong>: separate fixed and extra args with
+			<code>...</code>, and promote <code>f32</code> to <code>f64</code>,
+			<code>i8/i16</code> to <code>i32</code>.</li>
+		<li><strong>Structs/unions</strong> are passed and returned by address at the IL
+			level, while QBE implements the C register/stack classification.</li>
+		<li><strong>Arrays decay to pointers</strong> in parameters and expressions;
+			<code>T[N]</code> only matters as storage layout inside records.</li>
+		<li><strong><code>void*</code></strong> converts implicitly to/from any object
+			pointer.</li>
+		<li><strong>Qualified types</strong> (<code>const</code>, <code>volatile</code>,
+			<code>restrict</code>) do not affect layout. Track <code>const</code> on
+			pointers for diagnostics; ignore <code>restrict</code>.</li>
+		<li><strong>Enums</strong> are <code>int</code> unless you deliberately implement
+			<code>-fshort-enums</code>, which is not worth it initially.</li>
+		<li><strong><code>char</code> signedness</strong> is target-dependent; pick a
+			default (signed on x86-64 Linux) and make it a flag.</li>
+		<li><strong>Aggregate copies</strong> have no QBE instruction. Use
+			<code>memcpy</code> or chunked <code>loadl</code>/<code>storel</code> for
+			known-size, aligned data.</li>
+	</ul>
+
+	<h3>Sub-word extension</h3>
+
+	<pre><code>%x =w extsb %b
+%y =w extub %b</code></pre>
+
+	<h3>Variadic calls</h3>
+
+	<pre><code>call $printf(l %fmt, ..., w 42, d %value)</code></pre>
+
+	<h3>Struct arguments</h3>
+
+	<p>At the IL level an aggregate parameter is a pointer to storage. QBE performs the
+		actual register/stack classification.
+	</p>
+
+	<pre><code>type :Pair = { w, w }
+
+# parameter %p is a pointer to storage holding the Pair
+function $takes_pair(:Pair %p) { ... }
+
+# caller passes the address of a slot
+%slot =l alloc8 8
+storew ... # fill slot
+call $takes_pair(:Pair %slot)</code></pre>
+
+	<h3>Struct returns</h3>
+
+	<p>An aggregate-returning call produces an address in the destination temporary:</p>
+
+	<pre><code>%res =:Pair call $make_pair(...)
+# %res points to the returned Pair
+
+# returning an aggregate from a vcode function:
+ret %slot, :Pair</code></pre>
+
+	<div class="warn">
+		QBE's aggregate handling is expressed as "aggregates are passed/returned by address
+		at the IL level", not "pass a struct pointer in place of a struct argument". If you
+		pass <code>T*</code> where C expects <code>T</code> by value, the callee will read
+		your pointer value as the first eight bytes of the struct. Emit
+		<code>:T %slot</code>, not <code>l %slot</code>.
+	</div>
+
+	<h3>Not representable directly</h3>
+
+	<p>Bitfields, packed structs, <code>_Atomic</code>, VLAs, flexible array members, and
+		complex numbers cannot be lowered directly with QBE's type syntax. Reject them at
+		the FFI boundary until you have a byte-copy/masking lowering.
+	</p>
+
+	<h2 id="pipeline">6. Restructure the compiler around an AST</h2>
+
+	<p>The current token-stream-to-QBE approach cannot carry types. The minimum viable
+		pipeline is:
+	</p>
+
+	<pre><code>lexer -&gt; parser -&gt; AST -&gt; type checker (type table + symbol table)
+      -&gt; typed IR / direct QBE emitter</code></pre>
+
+	<p>Concretely for this repo:</p>
+
+	<ol>
+		<li>Remove the <code>lexer_custom</code> <code>"&lt;ret&gt; &lt;name&gt;"</code>
+			packing. Emit normal tokens and parse <code>fn</code>, <code>struct</code>,
+			<code>extern</code>, <code>typedef</code>, <code>*</code>, <code>[N]</code>,
+			<code>...</code> in a recursive-descent parser.</li>
+		<li>Add a <code>Type_Ctx</code> interner and a <code>Symbol</code> table containing
+			local variables, globals, struct names, and function signatures.</li>
+		<li>Add a <code>Qbe_Ctx</code> holding emitted type definitions, string literals,
+			and function declarations.</li>
+		<li>Add semantic conversion nodes to the AST so codegen never guesses:
+			integer extension/truncation, <code>int &lt;-&gt; float</code>,
+			array-to-pointer decay, pointer casts, and default argument promotions.</li>
+		<li>Emit calls with explicit types; there is currently no <code>.fn_call</code>
+			codegen at all.</li>
+		<li>Add <code>extern fn</code> declarations. They emit no QBE function body; the
+			symbol is resolved by the linker at call sites.</li>
+		<li>Add an output/link step. <code>src/main.odin</code> currently only prints IL
+			and assembly; eventually:
+			<pre><code>vcode -o prog file.vc</code></pre>
+			implemented as QBE -&gt; <code>.s</code> -&gt;
+			<code>cc .s -o prog</code> (plus <code>-lm</code> and other libraries when
+			requested).</li>
+	</ol>
+
+	<p>A useful typed IR shape:</p>
+
+	<pre><code>Fn_Decl { name, ty: Type_Id, is_extern, is_export, body }
+Call    { callee, args, arg_types, ret_ty }
+Cast    { kind, from, to }
+Field   { base, field }</code></pre>
+
+	<h2 id="scope">7. How much C syntax to support</h2>
+
+	<p>Two reasonable scopes:</p>
+
+	<h3>Minimal FFI subset</h3>
+
+	<ul>
+		<li>primitives, <code>bool</code>, <code>void</code>, <code>cstring</code></li>
+		<li>pointers, <code>&amp;</code>, <code>*</code>, array decay</li>
+		<li><code>struct</code>, <code>union</code>, <code>enum</code>,
+			<code>typedef</code></li>
+		<li><code>extern fn</code>, variadic functions, function pointers</li>
+		<li><code>sizeof</code>, <code>alignof</code>, casts</li>
+		<li>C-compatible exported functions</li>
+	</ul>
+
+	<h3>Full header compatibility</h3>
+
+	<p>Do not hand-parse C declarations. Use <code>libclang</code> (or
+		<code>clang -Xclang -ast-dump=json</code>) to read headers and produce vcode
+		<code>extern</code> declarations plus layout information. That handles attributes,
+		typedef chains, calling conventions, and platform-specific types without
+		reimplementing the C declarator grammar.
+	</p>
+
+	<p>Start with the subset, keep the type table clean, and add a header importer later if
+		you need to call arbitrary libraries.</p>
+
+	<h2 id="testing">8. Test the ABI, not just the syntax</h2>
+
+	<p>Write paired tests. A C reference file can assert layout with
+		<code>_Static_assert</code> and <code>offsetof</code>:</p>
+
+	<pre><code>// abi_test.c
+struct Pair { int a; int b; };
+_Static_assert(sizeof(struct Pair) == 8, "layout");
+extern struct Pair make_pair(int, int);
+extern double dist(struct Pair, struct Pair);</code></pre>
+
+	<p>Then test both directions:</p>
+
+	<ul>
+		<li>vcode calls C: <code>printf</code>, <code>write</code>, <code>malloc</code>,
+			<code>qsort</code> with a callback.</li>
+		<li>C calls vcode: exported functions taking <code>int</code>, <code>char</code>,
+			<code>short</code>, <code>float</code>, structs, and returning small/large
+			structs.</li>
+		<li>Variadic calls with mixed <code>int</code>, <code>double</code>, and
+			pointers.</li>
+		<li>Function pointers passed from C into vcode and called, then passed back.</li>
+		<li><code>sizeof</code>/<code>offsetof</code> compared against a generated C
+			header.</li>
+	</ul>
+
+	<p>A good first milestone is: <strong><code>extern fn printf(...)</code> works,
+			<code>extern fn qsort(..., cmp: fn(*const void, *const void): i32)</code>
+			works, and a C program can call a vcode function taking and returning a
+			<code>struct</code> by value.</strong> That forces you to get pointers,
+		function pointers, variadics, struct layout, and both ABI directions right.
+	</p>
+
+	<footer>
+		vcode documentation &mdash; C-compatible type system design notes.
+	</footer>
+
+</body>
+
+</html>
