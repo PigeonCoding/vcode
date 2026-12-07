@@ -37,10 +37,10 @@ qop :: enum {
 
 qtype :: enum (u16) {
 	none,
-	function,
-	quad_blocks,
-	quad_blocke,
-	expr,
+	qfn,
+	qblocks,
+	qblocke,
+	qexpr,
 }
 
 
@@ -53,7 +53,6 @@ qtemp :: struct {
 	opnd: string,
 	ty:   qbe_types,
 }
-
 
 qexpr :: struct {
 	op:  qop,
@@ -74,9 +73,7 @@ quad :: struct {
 
 quads: [dynamic]quad
 
-// One-token pushback. Statement parsers consume the first token after the
-// statement (e.g. the closing '}') as they stop. Pushing it back lets the
-// driver loop dispatch it instead of `for lex.get_token` skipping it.
+// some stuff eats the last token to stop so this allow an undo
 _pushback: lex.token
 _has_pushback: bool
 
@@ -154,7 +151,6 @@ parse_primary :: proc(l: ^lex.lexer) -> (out: qtemp, ok: bool) {
 			opnd = fmt.aprintf("%d", l.token.intlit),
 			ty   = .I32,
 		}
-		// EOF here just ends the expression, it is not an error.
 		lex.get_token(l)
 		return v, true
 
@@ -201,7 +197,6 @@ parse_primary :: proc(l: ^lex.lexer) -> (out: qtemp, ok: bool) {
 	return {}, false
 }
 
-// Map a lexer token to the corresponding quad opcode.
 qop_of :: proc(t: lex.token_id) -> qop {
 	#partial switch t {
 	case .assign:
@@ -242,7 +237,6 @@ qop_of :: proc(t: lex.token_id) -> qop {
 	return .none
 }
 
-// Look up a variable's type in the symbol table.
 lookup_var :: proc(name: string) -> qbe_types {
 	for e in LUT {
 		if e.name == name do return e.type
@@ -264,10 +258,7 @@ emit_unop :: proc(t: lex.token_id, v: qtemp) -> (qtemp, bool) {
 		return {}, false
 	}
 	dst := new_temp(v.ty)
-	append(
-		&quads,
-		quad{type = .expr, data = qexpr{op = op, ty = v.ty, dst = dst, a = v.opnd}},
-	)
+	append(&quads, quad{type = .qexpr, data = qexpr{op = op, ty = v.ty, dst = dst, a = v.opnd}})
 	return qtemp{opnd = dst, ty = v.ty}, true
 }
 
@@ -292,13 +283,13 @@ parse_call :: proc(l: ^lex.lexer, name: string) -> (qtemp, bool) {
 	append(
 		&quads,
 		quad {
-			type = .expr,
+			type = .qexpr,
 			data = qexpr {
 				op = .call,
 				ty = .I32,
 				dst = dst,
 				a = fmt.aprintf("%%%s", name),
-				b = strings.join(args[:], ", "),
+				b = strings.join(args[:], "|"),
 			},
 		},
 	)
@@ -325,7 +316,7 @@ emit_binop :: proc(t: lex.token_id, a, b: qtemp) -> (qtemp, bool) {
 	append(
 		&quads,
 		quad {
-			type = .expr,
+			type = .qexpr,
 			data = qexpr{op = qop_of(t), ty = ty, dst = dst, a = a.opnd, b = b.opnd},
 		},
 	)
@@ -338,14 +329,14 @@ make_quads :: proc(l: ^lex.lexer) -> bool {
 		#partial switch cast(L_Custom)l.token.custom_data {
 		case .aff:
 			dest := l.token.str
-			if !lex.get_token(l) do return false // '='
-			if !lex.get_token(l) do return false // first token of rhs
+			if !lex.get_token(l) do return false
+			if !lex.get_token(l) do return false
 			rhs, ok := parse_expr(l, 0)
 			if !ok do return false
 			append(
 				&quads,
 				quad {
-					type = .expr,
+					type = .qexpr,
 					data = qexpr {
 						op = .assign,
 						ty = rhs.ty,
@@ -354,8 +345,6 @@ make_quads :: proc(l: ^lex.lexer) -> bool {
 					},
 				},
 			)
-			// parse_expr stopped on the token after the expression (e.g. '}'
-			// or ';'); hand it back to the driver loop so it gets dispatched.
 			unget_token(l)
 		case .fn:
 			deconstruct := strings.split(l.token.str, " ")
@@ -366,10 +355,7 @@ make_quads :: proc(l: ^lex.lexer) -> bool {
 			type := deconstruct[0]
 			name := deconstruct[1]
 
-			append(
-				&quads,
-				{type = .function, data = (qfn){name = name, type = base_type_to_qbe(type)}},
-			)
+			append(&quads, {type = .qfn, data = (qfn){name = name, type = base_type_to_qbe(type)}})
 
 			if !lex.get_token(l) do return false
 			if !lex.get_token(l) do return false
@@ -410,12 +396,11 @@ make_quads :: proc(l: ^lex.lexer) -> bool {
 		}
 	case .punct:
 		if l.token.intlit == '{' {
-			append(&quads, {type = .quad_blocks})
+			append(&quads, {type = .qblocks})
 		}
 		if l.token.intlit == '}' {
-			append(&quads, {type = .quad_blocke})
+			append(&quads, {type = .qblocke})
 		}
-		// ';' is a statement terminator, nothing to emit.
 		if l.token.intlit == ';' {}
 
 	case:

@@ -1,14 +1,6 @@
 
 main :: fn(): i64 {
-  a: i64 
-  a = -5 + 10
+  a: i64
+  b: i32
+  a = b
 }
-
-// main :: fn() {
-// a = b + c - x + z
-// zz = 42
-// f = "hello"
-// call("sup", "hi")
-// return
-// }
-
