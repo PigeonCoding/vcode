@@ -1,6 +1,7 @@
 
 main :: fn(): i64 {
   a: i64
-  b: i32
+  b: i64
   a = b
+  print(a, b, a+b)
 }

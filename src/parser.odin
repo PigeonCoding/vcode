@@ -10,6 +10,7 @@ L_Custom :: enum {
 	fn,
 	var,
 	aff,
+	fn_call,
 }
 
 // nth token ahead (1 = next) is the punctuation `ch`.
@@ -69,7 +70,13 @@ lexer_custom :: proc(l: ^lex.lexer, c: lex.lexer) -> lex.lexer {
 	if tok, ok := lex.peek_token(l, 1); m.token.type == .id && tok.type == .assign {
 		m.token.type = .custom
 		m.token.custom_data = auto_cast L_Custom.aff
+	}
 
+	if tok, ok := lex.peek_token(l, 1);
+	   m.token.type == .id && tok.type == .punct && tok.intlit == '(' {
+
+		m.token.type = .custom
+		m.token.custom_data = auto_cast L_Custom.fn_call
 	}
 
 

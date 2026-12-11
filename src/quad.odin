@@ -4,6 +4,8 @@ import lex "../libs/lexer"
 import "core:fmt"
 import "core:strings"
 
+ERROR := false
+
 lut_data :: struct {
 	name: string,
 	type: qbe_types,
@@ -135,7 +137,7 @@ parse_expr :: proc(l: ^lex.lexer, min_prec: int) -> (lhs: qtemp, ok: bool) {
 		if p == 0 || p <= min_prec do break
 
 		op := l.token.type
-		if !lex.get_token(l) do return {}, false
+		if !lex.get_token(l) {ERROR = true; return {}, false}
 
 		// left-assoc: recurse with `p`; right-assoc (power): recurse with `p - 1`
 		rhs := parse_expr(l, p) or_return
@@ -164,7 +166,7 @@ parse_primary :: proc(l: ^lex.lexer) -> (out: qtemp, ok: bool) {
 
 	case .minus, .not, .tilde:
 		op := l.token.type
-		if !lex.get_token(l) do return {}, false
+		if !lex.get_token(l) {ERROR = true; return {}, false}
 		v := parse_primary(l) or_return
 		return emit_unop(op, v)
 
@@ -180,9 +182,9 @@ parse_primary :: proc(l: ^lex.lexer) -> (out: qtemp, ok: bool) {
 
 	case .punct:
 		if l.token.intlit == '(' {
-			if !lex.get_token(l) do return {}, false
+			if !lex.get_token(l) {ERROR = true; return {}, false}
 			v := parse_expr(l, 0) or_return
-			if !(l.token.type == .punct && l.token.intlit == ')') do return {}, false
+			if !(l.token.type == .punct && l.token.intlit == ')') {ERROR = true; return {}, false}
 			lex.get_token(l) // EOF after ')' is fine
 			return v, true
 		}
@@ -255,6 +257,7 @@ emit_unop :: proc(t: lex.token_id, v: qtemp) -> (qtemp, bool) {
 		op = .not_
 	case:
 		fmt.eprintfln("unknown unary operator ({})", t)
+		ERROR = true
 		return {}, false
 	}
 	dst := new_temp(v.ty)
@@ -264,20 +267,25 @@ emit_unop :: proc(t: lex.token_id, v: qtemp) -> (qtemp, bool) {
 
 // Parse a function call. The current token is the opening '('.
 parse_call :: proc(l: ^lex.lexer, name: string) -> (qtemp, bool) {
-	if !lex.get_token(l) do return {}, false // consume '('
+	if !lex.get_token(l) {ERROR = true; return {}, false} 	// consume '('
 
 	args: [dynamic]string
 	defer delete(args)
 
 	for !(l.token.type == .punct && l.token.intlit == ')') {
 		arg, ok := parse_expr(l, 0)
-		if !ok do return {}, false
+		if !ok {ERROR = true; return {}, false}
+		if arg.opnd[1] != 't' && lookup_var(arg.opnd[1:]) == .none {
+			fmt.eprintln("unknown var", arg.opnd)
+			ERROR = true
+			return {}, false
+		}
 		append(&args, arg.opnd)
 		if l.token.type == .punct && l.token.intlit == ',' {
-			if !lex.get_token(l) do return {}, false
+			if !lex.get_token(l) {ERROR = true; return {}, false}
 		}
 	}
-	if !lex.get_token(l) do return {}, false // consume ')'
+	if !lex.get_token(l) {ERROR = true; return {}, false} 	// consume ')'
 
 	dst := new_temp(.I32)
 	append(
@@ -299,6 +307,7 @@ parse_call :: proc(l: ^lex.lexer, name: string) -> (qtemp, bool) {
 emit_binop :: proc(t: lex.token_id, a, b: qtemp) -> (qtemp, bool) {
 	if a.ty != b.ty {
 		fmt.eprintln("type mismatch in binary op (promotion not implemented)")
+		ERROR = true
 		return {}, false
 	}
 	ty := a.ty
@@ -327,6 +336,14 @@ make_quads :: proc(l: ^lex.lexer) -> bool {
 	#partial switch l.token.type {
 	case .custom:
 		#partial switch cast(L_Custom)l.token.custom_data {
+		case .fn_call:
+			fn := l.token.str
+
+			// if !lex.check_type(l, .punct) do return false
+			if !lex.get_token(l) do return false
+			parse_call(l, fn)
+
+
 		case .aff:
 			dest := l.token.str
 			if !lex.get_token(l) do return false
